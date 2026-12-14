@@ -1,24 +1,41 @@
 package main
 
+import _ "github.com/lib/pq"
 import (
 	"fmt"
+	"os"
+	"strings"
 	"log"
 	"net/http"
 	"sync/atomic"
 	"encoding/json"
-	"strings"
+	"database/sql"
+	"github.com/JacopoMereu/bootdev-Chirpy/internal/database"
+	"github.com/joho/godotenv"
+	"github.com/google/uuid"
+	"time"
 )
 
 type apiConfig struct {
 	fileserverHits atomic.Int32
+	dbQueries *database.Queries
 }
 
 func main() {
+	godotenv.Load()
+	dbURL := os.Getenv("DB_URL")
+	fmt.Printf("Connecting to database at: %s\n", dbURL)
+	db, err := sql.Open("postgres", dbURL)
+	if err != nil {
+		log.Fatalf("Failed to connect to database: %v", err)
+	}
+	defer db.Close()
 	const filepathRoot = "."
 	const port = "8080"
 
 	apiCfg := apiConfig{
 		fileserverHits: atomic.Int32{},
+		dbQueries: database.New(db),
 	}
 
 	mux := http.NewServeMux()
@@ -27,6 +44,7 @@ func main() {
 	mux.HandleFunc("GET /admin/metrics", apiCfg.handlerMetrics)
 	mux.HandleFunc("POST /admin/reset", apiCfg.handlerReset)
 	mux.HandleFunc("POST /api/validate_chirp", apiCfg.handlerValidateChirp)
+	mux.HandleFunc("POST /api/users", apiCfg.handlerusersCreate)
 
 	srv := &http.Server{
 		Addr:    ":" + port,
@@ -58,9 +76,15 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 }
 
 func (cfg *apiConfig) handlerReset(w http.ResponseWriter, r *http.Request) {
+	if os.Getenv("PLATFORM") != "dev" {
+		http.Error(w, "Reset endpoint is only available in dev environment", http.StatusForbidden)
+		return
+	}
 	cfg.fileserverHits.Store(0)
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("Hits reset to 0"))
+
+	cfg.dbQueries.DeleteAllUsers(r.Context())
 }
 
 
@@ -109,4 +133,34 @@ func (cfg *apiConfig) handlerValidateChirp(w http.ResponseWriter, r *http.Reques
 	fmt.Printf("Chirp is valid: %s\n", okResData.CleanedBody)
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(okResData)
+}
+
+func (cfg *apiConfig) handlerusersCreate(w http.ResponseWriter, r *http.Request) {
+	decoder := json.NewDecoder(r.Body)
+	var reqData struct {
+		Email string `json:"email"`
+	}
+	type User struct {
+		ID        uuid.UUID `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+		Email     string    `json:"email"`
+	}
+
+	if err := decoder.Decode(&reqData); err != nil {
+		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	userCreated_Sql, err := cfg.dbQueries.CreateUser(r.Context(), reqData.Email)
+	if err != nil {
+		http.Error(w, "Failed to create user", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	// encode the userCreated_Sql struct to JSON and write it to the response
+	json.NewEncoder(w).Encode(User(userCreated_Sql))
+	
 }
