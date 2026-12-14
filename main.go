@@ -106,6 +106,7 @@ func main() {
 	mux.HandleFunc("POST /api/users", apiCfg.handlerUsersCreate)
 	mux.HandleFunc("POST /api/chirps", apiCfg.handlerChirpsCreate)
 	mux.HandleFunc("GET /api/chirps", apiCfg.handlerChirpsRead)
+	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.handlerChirpsReadByID)
 
 	srv := &http.Server{
 		Addr:    ":" + port,
@@ -153,11 +154,17 @@ func (cfg *apiConfig) handlerChirpsCreate(w http.ResponseWriter, r *http.Request
 		Body string `json:"body"`
 		UserID uuid.UUID `json:"user_id"`
 	}
+	// type OkResData struct {
+	// 	Body string `json:"body"`
+	// 	UserID uuid.UUID `json:"user_id"`
+	// }
 	type OkResData struct {
-		Body string `json:"body"`
-		UserID uuid.UUID `json:"user_id"`
-	}
-
+		ID        uuid.UUID `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+		Body      string    `json:"body"`
+		UserID    uuid.UUID `json:"user_id"`
+}
 
 
 	var reqData ReqData
@@ -166,7 +173,6 @@ func (cfg *apiConfig) handlerChirpsCreate(w http.ResponseWriter, r *http.Request
 		respondWithError(w, http.StatusBadRequest, "Invalid request payload", err)
 		return
 	}
-
 
 
 	validatedBody, err := validateChirp(reqData.Body)
@@ -180,14 +186,19 @@ func (cfg *apiConfig) handlerChirpsCreate(w http.ResponseWriter, r *http.Request
 		Body:   validatedBody,
 		UserID: reqData.UserID,
 	})
+    fmt.Println("Did I create the chirp? Created:", chirp)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Failed to create chirp", err)
 		return
 	}
-	
+	fmt.Println("YEEESSS")
+
 	respondWithJSON(w, http.StatusCreated, OkResData{
-		Body:   chirp.Body,
-		UserID: chirp.UserID,
+		ID:        chirp.ID,
+		CreatedAt: chirp.CreatedAt,
+		UpdatedAt: chirp.UpdatedAt,
+		Body:      chirp.Body,
+		UserID:    chirp.UserID,
 	})
 }
 
@@ -223,7 +234,8 @@ func (cfg *apiConfig) handlerChirpsRead(w http.ResponseWriter, r *http.Request) 
 	
 	chirps, err := cfg.dbQueries.GetChirps(r.Context()) //database.Chirp, error
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Failed to create chirp", err)
+		// 404
+		respondWithError(w, http.StatusNotFound, "Failed to get (all) chirps", err)
 		return
 	}
 	response := make([]OkResData, 0, len(chirps))
@@ -233,6 +245,52 @@ func (cfg *apiConfig) handlerChirpsRead(w http.ResponseWriter, r *http.Request) 
 	}
 	
 	respondWithJSON(w, http.StatusOK, response)
+
+}
+
+func (cfg *apiConfig) handlerChirpsReadByID(w http.ResponseWriter, r *http.Request) {
+	type ReqData struct {
+		// Body string `json:"body"`
+		// UserID uuid.UUID `json:"user_id"`
+	}
+	type OkResData struct {
+		ID uuid.UUID `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+		Body string `json:"body"`
+		UserID uuid.UUID `json:"user_id"`
+	}
+
+
+	// var reqData ReqData
+	// decoder := json.NewDecoder(r.Body)
+	// if err := decoder.Decode(&reqData); err != nil {
+	// 	respondWithError(w, http.StatusBadRequest, "Invalid request payload", err)
+	// 	return
+	// }
+
+
+
+	// validatedBody, err := validateChirp(reqData.Body)
+	// if err != nil {
+	// 	respondWithError(w, http.StatusBadRequest, err.Error(), nil)
+	// 	return
+	// }
+
+	id := r.PathValue("chirpID")
+	
+	chirp, err := cfg.dbQueries.GetChirpsByID(r.Context(), uuid.MustParse(id)) //database.Chirp, error
+	if err != nil {
+		respondWithError(w, http.StatusNotFound, "Failed to read chirp (single)", err)
+		return
+	}
+	// response := make([]OkResData, 0, len(chirps))
+
+	// for _, chirp := range chirps {
+		// response = append(response, OkResData(chirp))
+	// }
+	
+	respondWithJSON(w, http.StatusOK, OkResData(chirp))
 
 }
 
