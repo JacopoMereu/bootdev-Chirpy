@@ -16,6 +16,65 @@ import (
 	"time"
 )
 
+func respondWithPlainText(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(code)
+	w.Write([]byte(msg))
+}
+
+func respondWithJSON(w http.ResponseWriter, code int, payload interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	dat, err := json.Marshal(payload)
+	if err != nil {
+		log.Printf("Error marshalling JSON: %s", err)
+		w.WriteHeader(500)
+		return
+	}
+	w.WriteHeader(code)
+	w.Write(dat)
+}
+
+func respondWithError(w http.ResponseWriter, code int, msg string, err error) {
+	if err != nil {
+		log.Println(err)
+	}
+	if code > 499 {
+		log.Printf("Responding with 5XX error: %s", msg)
+	}
+	type errorResponse struct {
+		Error string `json:"error"`
+	}
+	respondWithJSON(w, code, errorResponse{
+		Error: msg,
+	})
+}
+
+func validateChirp(body string) (string, error) {
+	// Check max length
+	const maxChirpLength = 140
+	if len(body) > maxChirpLength {
+		return "", fmt.Errorf("Chirp is too long")
+	}
+
+	badWords := map[string]struct{}{
+		"kerfuffle": {},
+		"sharbert":  {},
+		"fornax":    {},
+	}
+	
+	// Clean from bad words
+	words := strings.Split(body, " ")
+	for i, word := range words {
+		loweredWord := strings.ToLower(word)
+		if _, ok := badWords[loweredWord]; ok {
+			words[i] = "****"
+		}
+	}
+	cleaned := strings.Join(words, " ")
+
+	return cleaned, nil
+}
+
 type apiConfig struct {
 	fileserverHits atomic.Int32
 	dbQueries *database.Queries
@@ -46,6 +105,7 @@ func main() {
 	// mux.HandleFunc("POST /api/validate_chirp", apiCfg.handlerValidateChirp)
 	mux.HandleFunc("POST /api/users", apiCfg.handlerUsersCreate)
 	mux.HandleFunc("POST /api/chirps", apiCfg.handlerChirpsCreate)
+	mux.HandleFunc("GET /api/chirps", apiCfg.handlerChirpsRead)
 
 	srv := &http.Server{
 		Addr:    ":" + port,
@@ -58,9 +118,7 @@ func main() {
 
 
 func handlerReadiness(w http.ResponseWriter, r *http.Request) {
-	w.Header().Add("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(http.StatusText(http.StatusOK)))
+	respondWithPlainText(w, http.StatusOK, http.StatusText(http.StatusOK))
 }
 
 func (cfg *apiConfig) handlerMetrics(w http.ResponseWriter, r *http.Request) {
@@ -82,104 +140,125 @@ func (cfg *apiConfig) handlerReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg.fileserverHits.Store(0)
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("Hits reset to 0"))
-
+	// w.WriteHeader(http.StatusOK)
+	// w.Write([]byte("Hits reset to 0"))
 	cfg.dbQueries.DeleteAllUsers(r.Context())
+	respondWithPlainText(w, http.StatusOK, "Hits reset to 0")
+
 }
 
 
 func (cfg *apiConfig) handlerChirpsCreate(w http.ResponseWriter, r *http.Request) {
-	fmt.Println("Received request to validate chirp")
+	type ReqData struct {
+		Body string `json:"body"`
+		UserID uuid.UUID `json:"user_id"`
+	}
+	type OkResData struct {
+		Body string `json:"body"`
+		UserID uuid.UUID `json:"user_id"`
+	}
+
+
+
+	var reqData ReqData
 	decoder := json.NewDecoder(r.Body)
-	var reqData struct {
-		Body string `json:"body"`
-		UserID uuid.UUID `json:"user_id"`
-	}
-	fmt.Println("Received request to validate chirp")
 	if err := decoder.Decode(&reqData); err != nil {
-		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		respondWithError(w, http.StatusBadRequest, "Invalid request payload", err)
 		return
 	}
 
-	fmt.Printf("Received chirp: %s\n", reqData.Body)
-	var okResData struct {
-		Body string `json:"body"`
-		UserID uuid.UUID `json:"user_id"`
-	}
-	var errResData struct {
-		Error string `json:"error"`
-	}
 
-	const LIMIT_CHIRP_LENGTH = 140
-	w.Header().Set("Content-Type", "application/json")
-	if len(reqData.Body) > LIMIT_CHIRP_LENGTH {
-		// fmt.Printf("Chirp exceeds %d characters: %d\n", LIMIT_CHIRP_LENGTH, len(reqData.Body))
-		errResData.Error = fmt.Sprintf("Chirp exceeds %d characters (max: %d)", len(reqData.Body), LIMIT_CHIRP_LENGTH)
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(errResData)
+
+	validatedBody, err := validateChirp(reqData.Body)
+	if err != nil {
+		respondWithError(w, http.StatusBadRequest, err.Error(), nil)
 		return
-	}
-
-	swearWords := []string{"kerfuffle", "sharbert", "fornax"}
-	newBody := make([]string, 0, len(strings.Split(reqData.Body, " "))) 
-	// replace swear words with asterisks, no errors
-	for _, word := range strings.Split(reqData.Body, " ") {
-		for _, swear := range swearWords {
-			if strings.ToLower(word) == swear {
-				word = strings.Repeat("*", 4)
-				break
-			}
-		}
-		newBody = append(newBody, word)
 	}
 
 	
-	// Save the chirp to the database using cfg.dbQueries.CreateChirp
-	fmt.Printf("Saving chirp to database: %s\n", strings.Join(newBody, " "))
 	chirp, err := cfg.dbQueries.CreateChirp(r.Context(), database.CreateChirpParams{
-		Body:   strings.Join(newBody, " "),
+		Body:   validatedBody,
 		UserID: reqData.UserID,
 	})
 	if err != nil {
-		http.Error(w, "Failed to create chirp", http.StatusInternalServerError)
+		respondWithError(w, http.StatusInternalServerError, "Failed to create chirp", err)
 		return
 	}
-	okResData.Body = chirp.Body
-	okResData.UserID = chirp.UserID
 	
-	fmt.Printf("Chirp saved to database: %s\n and user: %s", chirp.Body, chirp.UserID)
+	respondWithJSON(w, http.StatusCreated, OkResData{
+		Body:   chirp.Body,
+		UserID: chirp.UserID,
+	})
+}
 
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(okResData)
+func (cfg *apiConfig) handlerChirpsRead(w http.ResponseWriter, r *http.Request) {
+	type ReqData struct {
+		// Body string `json:"body"`
+		// UserID uuid.UUID `json:"user_id"`
+	}
+	type OkResData struct {
+		ID uuid.UUID `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+		Body string `json:"body"`
+		UserID uuid.UUID `json:"user_id"`
+	}
+
+
+	// var reqData ReqData
+	// decoder := json.NewDecoder(r.Body)
+	// if err := decoder.Decode(&reqData); err != nil {
+	// 	respondWithError(w, http.StatusBadRequest, "Invalid request payload", err)
+	// 	return
+	// }
+
+
+
+	// validatedBody, err := validateChirp(reqData.Body)
+	// if err != nil {
+	// 	respondWithError(w, http.StatusBadRequest, err.Error(), nil)
+	// 	return
+	// }
+
+	
+	chirps, err := cfg.dbQueries.GetChirps(r.Context()) //database.Chirp, error
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to create chirp", err)
+		return
+	}
+	response := make([]OkResData, 0, len(chirps))
+
+	for _, chirp := range chirps {
+		response = append(response, OkResData(chirp))
+	}
+	
+	respondWithJSON(w, http.StatusOK, response)
+
 }
 
 func (cfg *apiConfig) handlerUsersCreate(w http.ResponseWriter, r *http.Request) {
-	decoder := json.NewDecoder(r.Body)
-	var reqData struct {
+	type ReqData struct {
 		Email string `json:"email"`
 	}
-	type User struct {
+	type OkResData struct {
 		ID        uuid.UUID `json:"id"`
 		CreatedAt time.Time `json:"created_at"`
 		UpdatedAt time.Time `json:"updated_at"`
 		Email     string    `json:"email"`
 	}
 
+	var reqData ReqData
+	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(&reqData); err != nil {
-		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		respondWithError(w, http.StatusBadRequest, "Invalid request payload", err)
 		return
 	}
 
 	userCreated_Sql, err := cfg.dbQueries.CreateUser(r.Context(), reqData.Email)
 	if err != nil {
-		http.Error(w, "Failed to create user", http.StatusInternalServerError)
+		respondWithError(w, http.StatusInternalServerError, "Failed to create user", err)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	// encode the userCreated_Sql struct to JSON and write it to the response
-	json.NewEncoder(w).Encode(User(userCreated_Sql))
-	
+	respondWithJSON(w, http.StatusCreated, OkResData(userCreated_Sql))
 }
