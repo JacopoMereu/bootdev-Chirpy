@@ -43,8 +43,9 @@ func main() {
 	mux.HandleFunc("GET /api/healthz", handlerReadiness)
 	mux.HandleFunc("GET /admin/metrics", apiCfg.handlerMetrics)
 	mux.HandleFunc("POST /admin/reset", apiCfg.handlerReset)
-	mux.HandleFunc("POST /api/validate_chirp", apiCfg.handlerValidateChirp)
-	mux.HandleFunc("POST /api/users", apiCfg.handlerusersCreate)
+	// mux.HandleFunc("POST /api/validate_chirp", apiCfg.handlerValidateChirp)
+	mux.HandleFunc("POST /api/users", apiCfg.handlerUsersCreate)
+	mux.HandleFunc("POST /api/chirps", apiCfg.handlerChirpsCreate)
 
 	srv := &http.Server{
 		Addr:    ":" + port,
@@ -88,11 +89,12 @@ func (cfg *apiConfig) handlerReset(w http.ResponseWriter, r *http.Request) {
 }
 
 
-func (cfg *apiConfig) handlerValidateChirp(w http.ResponseWriter, r *http.Request) {
+func (cfg *apiConfig) handlerChirpsCreate(w http.ResponseWriter, r *http.Request) {
 	fmt.Println("Received request to validate chirp")
 	decoder := json.NewDecoder(r.Body)
 	var reqData struct {
 		Body string `json:"body"`
+		UserID uuid.UUID `json:"user_id"`
 	}
 	fmt.Println("Received request to validate chirp")
 	if err := decoder.Decode(&reqData); err != nil {
@@ -102,16 +104,18 @@ func (cfg *apiConfig) handlerValidateChirp(w http.ResponseWriter, r *http.Reques
 
 	fmt.Printf("Received chirp: %s\n", reqData.Body)
 	var okResData struct {
-		CleanedBody string `json:"cleaned_body"`
+		Body string `json:"body"`
+		UserID uuid.UUID `json:"user_id"`
 	}
 	var errResData struct {
 		Error string `json:"error"`
 	}
 
+	const LIMIT_CHIRP_LENGTH = 140
 	w.Header().Set("Content-Type", "application/json")
-	if len(reqData.Body) > 140 {
-		fmt.Printf("Chirp exceeds 140 characters: %d\n", len(reqData.Body))
-		errResData.Error = "Chirp exceeds 140 characters"
+	if len(reqData.Body) > LIMIT_CHIRP_LENGTH {
+		// fmt.Printf("Chirp exceeds %d characters: %d\n", LIMIT_CHIRP_LENGTH, len(reqData.Body))
+		errResData.Error = fmt.Sprintf("Chirp exceeds %d characters (max: %d)", len(reqData.Body), LIMIT_CHIRP_LENGTH)
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(errResData)
 		return
@@ -129,13 +133,28 @@ func (cfg *apiConfig) handlerValidateChirp(w http.ResponseWriter, r *http.Reques
 		}
 		newBody = append(newBody, word)
 	}
-	okResData.CleanedBody =  strings.Join(newBody, " ")
-	fmt.Printf("Chirp is valid: %s\n", okResData.CleanedBody)
-	w.WriteHeader(http.StatusOK)
+
+	
+	// Save the chirp to the database using cfg.dbQueries.CreateChirp
+	fmt.Printf("Saving chirp to database: %s\n", strings.Join(newBody, " "))
+	chirp, err := cfg.dbQueries.CreateChirp(r.Context(), database.CreateChirpParams{
+		Body:   strings.Join(newBody, " "),
+		UserID: reqData.UserID,
+	})
+	if err != nil {
+		http.Error(w, "Failed to create chirp", http.StatusInternalServerError)
+		return
+	}
+	okResData.Body = chirp.Body
+	okResData.UserID = chirp.UserID
+	
+	fmt.Printf("Chirp saved to database: %s\n and user: %s", chirp.Body, chirp.UserID)
+
+	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(okResData)
 }
 
-func (cfg *apiConfig) handlerusersCreate(w http.ResponseWriter, r *http.Request) {
+func (cfg *apiConfig) handlerUsersCreate(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(r.Body)
 	var reqData struct {
 		Email string `json:"email"`
