@@ -14,6 +14,7 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/google/uuid"
 	"time"
+	"github.com/JacopoMereu/bootdev-Chirpy/internal/auth"
 )
 
 func respondWithPlainText(w http.ResponseWriter, code int, msg string) {
@@ -102,8 +103,10 @@ func main() {
 	mux.HandleFunc("GET /api/healthz", handlerReadiness)
 	mux.HandleFunc("GET /admin/metrics", apiCfg.handlerMetrics)
 	mux.HandleFunc("POST /admin/reset", apiCfg.handlerReset)
-	// mux.HandleFunc("POST /api/validate_chirp", apiCfg.handlerValidateChirp)
+
+	mux.HandleFunc("POST /api/login", apiCfg.handlerLogin)
 	mux.HandleFunc("POST /api/users", apiCfg.handlerUsersCreate)
+
 	mux.HandleFunc("POST /api/chirps", apiCfg.handlerChirpsCreate)
 	mux.HandleFunc("GET /api/chirps", apiCfg.handlerChirpsRead)
 	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.handlerChirpsReadByID)
@@ -294,9 +297,10 @@ func (cfg *apiConfig) handlerChirpsReadByID(w http.ResponseWriter, r *http.Reque
 
 }
 
-func (cfg *apiConfig) handlerUsersCreate(w http.ResponseWriter, r *http.Request) {
+func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 	type ReqData struct {
 		Email string `json:"email"`
+		Password string `json:"password"`
 	}
 	type OkResData struct {
 		ID        uuid.UUID `json:"id"`
@@ -312,11 +316,52 @@ func (cfg *apiConfig) handlerUsersCreate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	userCreated_Sql, err := cfg.dbQueries.CreateUser(r.Context(), reqData.Email)
+	userCreated_Sql, err := cfg.dbQueries.GetUsersByEmail(r.Context(), reqData.Email)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Failed to create user", err)
+		return
+	}
+	if match, err := auth.CheckPasswordHash(reqData.Password, userCreated_Sql.PasswordHash); !match || err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Incorrect email or password", nil)
+		return
+	}
+
+	respondWithJSON(w, http.StatusOK, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email})
+}
+
+
+func (cfg *apiConfig) handlerUsersCreate(w http.ResponseWriter, r *http.Request) {
+	type ReqData struct {
+		Email string `json:"email"`
+		Password string `json:"password"`
+	}
+	type OkResData struct {
+		ID        uuid.UUID `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+		Email     string    `json:"email"`
+	}
+
+	var reqData ReqData
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&reqData); err != nil {
+		respondWithError(w, http.StatusBadRequest, "Invalid request payload", err)
+		return
+	}
+
+	hashed_password, err := auth.HashPassword(reqData.Password)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to hash password", err)
+		return
+	}
+	userCreated_Sql, err := cfg.dbQueries.CreateUser(r.Context(), database.CreateUserParams{
+		Email:        reqData.Email,
+		PasswordHash: hashed_password,
+	})
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Failed to create user", err)
 		return
 	}
 
-	respondWithJSON(w, http.StatusCreated, OkResData(userCreated_Sql))
+	respondWithJSON(w, http.StatusCreated, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email})
 }
