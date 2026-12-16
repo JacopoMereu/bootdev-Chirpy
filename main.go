@@ -118,6 +118,8 @@ func main() {
 	mux.HandleFunc("POST /admin/reset", apiCfg.handlerReset)
 
 	mux.HandleFunc("POST /api/login", apiCfg.handlerLogin)
+	mux.HandleFunc("POST /api/refresh", apiCfg.handlerRefresh)
+	mux.HandleFunc("POST /api/revoke", apiCfg.handlerRevoke)
 	mux.HandleFunc("POST /api/users", apiCfg.handlerUsersCreate)
 
 	mux.HandleFunc("POST /api/chirps", apiCfg.handlerChirpsCreate)
@@ -326,7 +328,7 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 	type ReqData struct {
 		Email string `json:"email"`
 		Password string `json:"password"`
-		ExpiresInSeconds *int `json:"expires_in_seconds"`
+		// ExpiresInSeconds *int `json:"expires_in_seconds"`
 	}
 	type OkResData struct {
 		ID        uuid.UUID `json:"id"`
@@ -334,6 +336,7 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt time.Time `json:"updated_at"`
 		Email     string    `json:"email"`
 		Token     string    `json:"token"`
+		RefreshToken string `json:"refresh_token"`
 	}
 
 	// Read the request body
@@ -352,9 +355,9 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 
 	// Optional fields
 	timeDuration := time.Hour // default to 1 hour
-	if reqData.ExpiresInSeconds != nil && *reqData.ExpiresInSeconds > 60*60 {
-		timeDuration = time.Duration(*reqData.ExpiresInSeconds) * time.Second
-	}
+	// if reqData.ExpiresInSeconds != nil && *reqData.ExpiresInSeconds > 60*60 {
+	// 	timeDuration = time.Duration(*reqData.ExpiresInSeconds) * time.Second
+	// }
 
 	// Check if the user exists in db. Return the result
 	userCreated_Sql, err := cfg.dbQueries.GetUsersByEmail(r.Context(), reqData.Email)
@@ -367,17 +370,103 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Generate JWT token
+	// Generate JWT token (access token) for the user
 	token, err := auth.MakeJWT(userCreated_Sql.ID, cfg.JWT_secret, timeDuration)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Failed to generate JWT token", err)
 		return
 	}
 
+	// Generate refresh token for the user
+	refreshTokenString := auth.MakeRefreshToken()
+	refreshTokenExpiresAt := time.Now().Add(60 * 24 * time.Hour) // 60 days
+	_, err = cfg.dbQueries.CreateRefreshToken(r.Context(), database.CreateRefreshTokenParams{
+		Token:     refreshTokenString,
+		UserID:    userCreated_Sql.ID,
+		ExpiresAt: refreshTokenExpiresAt,
+	})
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to create refresh token", err)
+		return
+	}
+
 	// Return the user data and token in the response
-	respondWithJSON(w, http.StatusOK, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email, Token: token})
+	respondWithJSON(w, http.StatusOK, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email, Token: token, RefreshToken: refreshTokenString})
 }
 
+func (cfg *apiConfig) handlerRefresh(w http.ResponseWriter, r *http.Request) {
+	// Return the new JWT token in the response
+	type OkResData struct {
+		Token string `json:"token"`
+	}
+
+	refreshTokenString, err:= auth.GetBearerToken(r.Header)
+	if err != nil || refreshTokenString == "" {
+		respondWithError(w, http.StatusUnauthorized, "Missing refresh token", nil)
+		return
+	}
+
+	refreshTokenFromDB, err := cfg.dbQueries.GetRefreshTokenByToken(r.Context(), refreshTokenString)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Invalid refresh token", err)
+		return
+	}
+
+	// Check if the refresh token has been revoked
+	if refreshTokenFromDB.RevokedAt.Valid {
+		respondWithError(w, http.StatusUnauthorized, "Refresh token has been revoked", nil)
+		return
+	}
+	
+	// Check if the refresh token has expired
+	if time.Now().After(refreshTokenFromDB.ExpiresAt) {
+		respondWithError(w, http.StatusUnauthorized, "Refresh token has expired", nil)
+		return
+	}
+
+	// Generate a new JWT token (access token) for the user
+	newToken, err := auth.MakeJWT(refreshTokenFromDB.UserID, cfg.JWT_secret, time.Hour)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to generate new JWT token", err)
+		return
+	}
+
+	respondWithJSON(w, http.StatusOK, OkResData{Token: newToken})
+}
+
+func (cfg *apiConfig) handlerRevoke(w http.ResponseWriter, r *http.Request) {
+	refreshTokenString,err := auth.GetBearerToken(r.Header)
+	if err != nil || refreshTokenString == "" {
+		respondWithError(w, http.StatusUnauthorized, "Missing refresh token", nil)
+		return
+	}
+
+	_, err = cfg.dbQueries.RevokeRefreshToken(r.Context(), refreshTokenString)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Invalid refresh token", err)
+		return
+	}
+
+	// // Check if the refresh token has been revoked
+	// if refreshTokenFromDB.RevokedAt.Valid {
+	// 	respondWithError(w, http.StatusUnauthorized, "Refresh token has been revoked", nil)
+	// 	return
+	// }
+	
+	// // Check if the refresh token has expired
+	// if time.Now().After(refreshTokenFromDB.ExpiresAt) {
+	// 	respondWithError(w, http.StatusUnauthorized, "Refresh token has expired", nil)
+	// 	return
+	// }
+
+	// // Generate a new JWT token (access token) for the user
+	// newToken, err := auth.MakeJWT(refreshTokenFromDB.UserID, cfg.JWT_secret, time.Hour)
+	// if err != nil {
+	// 	respondWithError(w, http.StatusInternalServerError, "Failed to generate new JWT token", err)
+	// 	return
+	// }
+	w.WriteHeader(http.StatusNoContent)
+}
 
 func (cfg *apiConfig) handlerUsersCreate(w http.ResponseWriter, r *http.Request) {
 	type ReqData struct {

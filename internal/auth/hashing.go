@@ -8,6 +8,8 @@ import (
 	"strings"
 	"net/http"
 	"fmt"
+	"crypto/rand"
+	"encoding/hex"
 )
 func HashPassword(password string) (string, error) {
 	return argon2id.CreateHash(password, argon2id.DefaultParams)
@@ -63,4 +65,11 @@ func GetBearerToken(headers http.Header) (string, error) {
 	}
 
 	return parts[1], nil
+}
+
+func MakeRefreshToken() string {
+	key := make([]byte, 32)
+	rand.Read(key)
+
+	return hex.EncodeToString(key)
 }
