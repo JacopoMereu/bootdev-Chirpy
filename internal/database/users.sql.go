@@ -7,29 +7,32 @@ package database
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/google/uuid"
 )
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (id, created_at, updated_at, email, password_hash)
+INSERT INTO users (id, created_at, updated_at, email, password_hash, is_chirpy_red)
 VALUES (
     gen_random_uuid (),
     NOW(),
     NOW(),
     $1,
-    $2
+    $2,
+    $3
 )
-RETURNING id, created_at, updated_at, email, password_hash
+RETURNING id, created_at, updated_at, email, password_hash, is_chirpy_red
 `
 
 type CreateUserParams struct {
 	Email        string
 	PasswordHash string
+	IsChirpyRed  sql.NullBool
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
-	row := q.db.QueryRowContext(ctx, createUser, arg.Email, arg.PasswordHash)
+	row := q.db.QueryRowContext(ctx, createUser, arg.Email, arg.PasswordHash, arg.IsChirpyRed)
 	var i User
 	err := row.Scan(
 		&i.ID,
@@ -37,6 +40,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.UpdatedAt,
 		&i.Email,
 		&i.PasswordHash,
+		&i.IsChirpyRed,
 	)
 	return i, err
 }
@@ -56,7 +60,7 @@ func (q *Queries) DeleteAllUsers(ctx context.Context) (int64, error) {
 const deleteUser = `-- name: DeleteUser :one
 DELETE FROM users
 WHERE id = $1
-RETURNING id, created_at, updated_at, email, password_hash
+RETURNING id, created_at, updated_at, email, password_hash, is_chirpy_red
 `
 
 func (q *Queries) DeleteUser(ctx context.Context, id uuid.UUID) (User, error) {
@@ -68,12 +72,13 @@ func (q *Queries) DeleteUser(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.UpdatedAt,
 		&i.Email,
 		&i.PasswordHash,
+		&i.IsChirpyRed,
 	)
 	return i, err
 }
 
 const getUsersByEmail = `-- name: GetUsersByEmail :one
-SELECT id, created_at, updated_at, email, password_hash FROM users
+SELECT id, created_at, updated_at, email, password_hash, is_chirpy_red FROM users
 WHERE email = $1
 `
 
@@ -86,6 +91,33 @@ func (q *Queries) GetUsersByEmail(ctx context.Context, email string) (User, erro
 		&i.UpdatedAt,
 		&i.Email,
 		&i.PasswordHash,
+		&i.IsChirpyRed,
+	)
+	return i, err
+}
+
+const updateRedChirpyOfUserID = `-- name: UpdateRedChirpyOfUserID :one
+UPDATE users
+SET updated_at = NOW(), is_chirpy_red = $2
+WHERE id = $1
+RETURNING id, created_at, updated_at, email, password_hash, is_chirpy_red
+`
+
+type UpdateRedChirpyOfUserIDParams struct {
+	ID          uuid.UUID
+	IsChirpyRed sql.NullBool
+}
+
+func (q *Queries) UpdateRedChirpyOfUserID(ctx context.Context, arg UpdateRedChirpyOfUserIDParams) (User, error) {
+	row := q.db.QueryRowContext(ctx, updateRedChirpyOfUserID, arg.ID, arg.IsChirpyRed)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Email,
+		&i.PasswordHash,
+		&i.IsChirpyRed,
 	)
 	return i, err
 }
@@ -94,7 +126,7 @@ const updateUser = `-- name: UpdateUser :one
 UPDATE users
 SET updated_at = NOW(), email = $2, password_hash = $3
 WHERE id = $1
-RETURNING id, created_at, updated_at, email, password_hash
+RETURNING id, created_at, updated_at, email, password_hash, is_chirpy_red
 `
 
 type UpdateUserParams struct {
@@ -112,6 +144,7 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		&i.UpdatedAt,
 		&i.Email,
 		&i.PasswordHash,
+		&i.IsChirpyRed,
 	)
 	return i, err
 }

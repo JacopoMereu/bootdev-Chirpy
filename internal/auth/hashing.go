@@ -73,3 +73,18 @@ func MakeRefreshToken() string {
 
 	return hex.EncodeToString(key)
 }
+
+func GetAPIKey(headers http.Header) (string, error) {
+	authHeader := headers.Get("Authorization")
+	if authHeader == "" {
+		return "", fmt.Errorf("authorization header is missing")
+	}
+
+	// Example of authHeader: "ApiKey {api_key}"
+	parts := strings.SplitN(authHeader, " ", 2)
+	if len(parts) != 2 || strings.ToLower(parts[0]) != "apikey" {
+		return "", fmt.Errorf("authorization header format must be ApiKey {apiKey}")
+	}
+
+	return parts[1], nil
+}

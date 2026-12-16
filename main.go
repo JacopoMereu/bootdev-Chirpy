@@ -80,6 +80,7 @@ type apiConfig struct {
 	fileserverHits atomic.Int32
 	dbQueries *database.Queries
 	JWT_secret string
+	Polka_key string
 }
 
 func main() {
@@ -103,11 +104,18 @@ func main() {
 		log.Fatal("JWT_SECRET is not set")
 	}
 
+	// Polka
+	polkaKey := os.Getenv("POLKA_KEY")
+	if polkaKey == "" {
+		log.Fatal("POLKA_KEY is not set")
+	}
+
 	// Server state
 	apiCfg := apiConfig{
 		fileserverHits: atomic.Int32{},
 		dbQueries: database.New(db),
 		JWT_secret: tokenSecret,
+		Polka_key: polkaKey,
 	}
 
 	// Router
@@ -123,6 +131,7 @@ func main() {
 
 	mux.HandleFunc("POST /api/users", apiCfg.handlerUsersCreate)
 	mux.HandleFunc("PUT /api/users", apiCfg.handlerUsersUpdate)
+	mux.HandleFunc("POST /api/polka/webhooks", apiCfg.handlerPolkaWebhook)
 
 	mux.HandleFunc("POST /api/chirps", apiCfg.handlerChirpsCreate)
 	mux.HandleFunc("GET /api/chirps", apiCfg.handlerChirpsRead)
@@ -386,6 +395,7 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 		CreatedAt time.Time `json:"created_at"`
 		UpdatedAt time.Time `json:"updated_at"`
 		Email     string    `json:"email"`
+		IsChirpyRed bool `json:"is_chirpy_red"`
 		Token     string    `json:"token"`
 		RefreshToken string `json:"refresh_token"`
 	}
@@ -442,7 +452,7 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Return the user data and token in the response
-	respondWithJSON(w, http.StatusOK, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email, Token: token, RefreshToken: refreshTokenString})
+	respondWithJSON(w, http.StatusOK, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email, IsChirpyRed: userCreated_Sql.IsChirpyRed.Bool, Token: token, RefreshToken: refreshTokenString})
 }
 
 func (cfg *apiConfig) handlerRefresh(w http.ResponseWriter, r *http.Request) {
@@ -529,6 +539,7 @@ func (cfg *apiConfig) handlerUsersCreate(w http.ResponseWriter, r *http.Request)
 		CreatedAt time.Time `json:"created_at"`
 		UpdatedAt time.Time `json:"updated_at"`
 		Email     string    `json:"email"`
+		IsChirpyRed bool `json:"is_chirpy_red"`
 	}
 
 	var reqData ReqData
@@ -546,13 +557,14 @@ func (cfg *apiConfig) handlerUsersCreate(w http.ResponseWriter, r *http.Request)
 	userCreated_Sql, err := cfg.dbQueries.CreateUser(r.Context(), database.CreateUserParams{
 		Email:        reqData.Email,
 		PasswordHash: hashed_password,
+		IsChirpyRed:  sql.NullBool{Valid: true, Bool: false},
 	})
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Failed to create user", err)
 		return
 	}
 
-	respondWithJSON(w, http.StatusCreated, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email})
+	respondWithJSON(w, http.StatusCreated, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email, IsChirpyRed: userCreated_Sql.IsChirpyRed.Bool})
 }
 
 func (cfg *apiConfig) handlerUsersUpdate(w http.ResponseWriter, r *http.Request) {
@@ -565,6 +577,7 @@ func (cfg *apiConfig) handlerUsersUpdate(w http.ResponseWriter, r *http.Request)
 		CreatedAt time.Time `json:"created_at"`
 		UpdatedAt time.Time `json:"updated_at"`
 		Email     string    `json:"email"`
+		IsChirpyRed bool `json:"is_chirpy_red"`
 	}
 
 	// Read and parse request body
@@ -608,6 +621,50 @@ func (cfg *apiConfig) handlerUsersUpdate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	respondWithJSON(w, http.StatusOK, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email})
+	respondWithJSON(w, http.StatusOK, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email, IsChirpyRed: userCreated_Sql.IsChirpyRed.Bool})
 
+}
+
+func (cfg *apiConfig) handlerPolkaWebhook(w http.ResponseWriter, r *http.Request) {
+	type ReqData struct {
+		Event string `json:"event"`
+		Data  struct {
+			UserID uuid.UUID `json:"user_id"`
+		} `json:"data"`
+	}
+	ONLY_EVENT_WE_CARE := "user.upgraded"
+
+
+	var reqData ReqData
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&reqData); err != nil {
+		respondWithError(w, http.StatusBadRequest, "Invalid request payload", err)
+		return
+	}
+
+	if reqData.Event != ONLY_EVENT_WE_CARE {
+		respondWithError(w, http.StatusNoContent, "Event not supported; ignored", nil)
+		return
+	}
+
+	if key,err:=auth.GetAPIKey(r.Header);err!=nil || key != cfg.Polka_key {
+		respondWithError(w, http.StatusUnauthorized, "Invalid Polka API key", err)
+		return
+	}
+
+	// Update the user's red_chirpy status in the database
+	_, err := cfg.dbQueries.UpdateRedChirpyOfUserID(r.Context(), database.UpdateRedChirpyOfUserIDParams{
+		ID:        reqData.Data.UserID,
+		IsChirpyRed: sql.NullBool{Valid: true, Bool: true},
+	})
+	if err != nil {
+		if err == sql.ErrNoRows {
+			respondWithError(w, http.StatusNotFound, "User not found", err)
+			return
+		}
+		respondWithError(w, http.StatusInternalServerError, "Failed to update user's red_chirpy status", err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
