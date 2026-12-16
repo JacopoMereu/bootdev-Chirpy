@@ -41,26 +41,19 @@ func (q *Queries) CreateChirp(ctx context.Context, arg CreateChirpParams) (Chirp
 	return i, err
 }
 
-const deleteAllChirps = `-- name: DeleteAllChirps :execrows
+const deleteChirpByIDAndUserID = `-- name: DeleteChirpByIDAndUserID :one
 DELETE FROM chirps
-`
-
-func (q *Queries) DeleteAllChirps(ctx context.Context) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteAllChirps)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const deleteChirp = `-- name: DeleteChirp :one
-DELETE FROM chirps
-WHERE id = $1
+WHERE id = $1 AND user_id = $2
 RETURNING id, created_at, updated_at, body, user_id
 `
 
-func (q *Queries) DeleteChirp(ctx context.Context, id uuid.UUID) (Chirp, error) {
-	row := q.db.QueryRowContext(ctx, deleteChirp, id)
+type DeleteChirpByIDAndUserIDParams struct {
+	ID     uuid.UUID
+	UserID uuid.UUID
+}
+
+func (q *Queries) DeleteChirpByIDAndUserID(ctx context.Context, arg DeleteChirpByIDAndUserIDParams) (Chirp, error) {
+	row := q.db.QueryRowContext(ctx, deleteChirpByIDAndUserID, arg.ID, arg.UserID)
 	var i Chirp
 	err := row.Scan(
 		&i.ID,

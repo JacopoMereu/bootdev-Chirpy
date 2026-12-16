@@ -89,3 +89,29 @@ func (q *Queries) GetUsersByEmail(ctx context.Context, email string) (User, erro
 	)
 	return i, err
 }
+
+const updateUser = `-- name: UpdateUser :one
+UPDATE users
+SET updated_at = NOW(), email = $2, password_hash = $3
+WHERE id = $1
+RETURNING id, created_at, updated_at, email, password_hash
+`
+
+type UpdateUserParams struct {
+	ID           uuid.UUID
+	Email        string
+	PasswordHash string
+}
+
+func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, error) {
+	row := q.db.QueryRowContext(ctx, updateUser, arg.ID, arg.Email, arg.PasswordHash)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Email,
+		&i.PasswordHash,
+	)
+	return i, err
+}

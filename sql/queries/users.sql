@@ -14,6 +14,13 @@ SELECT * FROM users
 WHERE email = $1;
 
 
+-- name: UpdateUser :one
+UPDATE users
+SET updated_at = NOW(), email = $2, password_hash = $3
+WHERE id = $1
+RETURNING *;
+
+
 -- name: DeleteUser :one
 DELETE FROM users
 WHERE id = $1

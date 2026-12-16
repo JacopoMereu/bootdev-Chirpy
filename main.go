@@ -120,11 +120,14 @@ func main() {
 	mux.HandleFunc("POST /api/login", apiCfg.handlerLogin)
 	mux.HandleFunc("POST /api/refresh", apiCfg.handlerRefresh)
 	mux.HandleFunc("POST /api/revoke", apiCfg.handlerRevoke)
+
 	mux.HandleFunc("POST /api/users", apiCfg.handlerUsersCreate)
+	mux.HandleFunc("PUT /api/users", apiCfg.handlerUsersUpdate)
 
 	mux.HandleFunc("POST /api/chirps", apiCfg.handlerChirpsCreate)
 	mux.HandleFunc("GET /api/chirps", apiCfg.handlerChirpsRead)
 	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.handlerChirpsReadByID)
+	mux.HandleFunc("DELETE /api/chirps/{chirpID}", apiCfg.handlerChirpsDeleteByID)
 
 	srv := &http.Server{
 		Addr:    ":" + port,
@@ -324,6 +327,54 @@ func (cfg *apiConfig) handlerChirpsReadByID(w http.ResponseWriter, r *http.Reque
 
 }
 
+func (cfg *apiConfig) handlerChirpsDeleteByID(w http.ResponseWriter, r *http.Request) {
+	// Check if Access (JWS) Token, else error
+	stringToken, err := auth.GetBearerToken(r.Header)
+	if err != nil || stringToken == "" {
+		respondWithError(w, http.StatusUnauthorized, "Missing or invalid JWT token", nil)
+		return
+	}
+	userIDFromToken, err := auth.ValidateJWT(stringToken, cfg.JWT_secret)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Invalid JWT token (error validating)", err)
+		return
+	}
+	if userIDFromToken == uuid.Nil {
+		respondWithError(w, http.StatusUnauthorized, "Invalid JWT token (invalid bearer token structure)", nil)
+		return
+	}
+
+
+	chirpID := r.PathValue("chirpID")
+	if chirpID == "" {
+		respondWithError(w, http.StatusBadRequest, "Missing chirp ID in request path", nil)
+		return
+	}
+
+
+	chirpToDeleteFromDB, err := cfg.dbQueries.GetChirpsByID(r.Context(), uuid.MustParse(chirpID))
+	if err != nil {
+		respondWithError(w, http.StatusNotFound, "Chirp not found", err)
+		return
+	}
+	if chirpToDeleteFromDB.UserID != userIDFromToken {
+		respondWithError(w, http.StatusForbidden, "You do not have permission to delete this chirp", nil)
+		return
+	}
+
+	_, err = cfg.dbQueries.DeleteChirpByIDAndUserID(r.Context(), database.DeleteChirpByIDAndUserIDParams{
+		ID:     uuid.MustParse(chirpID),
+		UserID: userIDFromToken,
+	})
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to delete chirp", err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+
 func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 	type ReqData struct {
 		Email string `json:"email"`
@@ -502,4 +553,61 @@ func (cfg *apiConfig) handlerUsersCreate(w http.ResponseWriter, r *http.Request)
 	}
 
 	respondWithJSON(w, http.StatusCreated, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email})
+}
+
+func (cfg *apiConfig) handlerUsersUpdate(w http.ResponseWriter, r *http.Request) {
+	type ReqData struct {
+		Email string `json:"email"`
+		Password string `json:"password"`
+	}
+	type OkResData struct {
+		ID        uuid.UUID `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+		Email     string    `json:"email"`
+	}
+
+	// Read and parse request body
+	var reqData ReqData
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&reqData); err != nil {
+		respondWithError(w, http.StatusBadRequest, "Invalid request payload", err)
+		return
+	}
+
+	// Check if Access (JWS) Token, else error
+	stringToken, err := auth.GetBearerToken(r.Header)
+	if err != nil || stringToken == "" {
+		respondWithError(w, http.StatusUnauthorized, "Missing or invalid JWT token", nil)
+		return
+	}
+	userIDFromToken, err := auth.ValidateJWT(stringToken, cfg.JWT_secret)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Invalid JWT token (error validating)", err)
+		return
+	}
+	if userIDFromToken == uuid.Nil {
+		respondWithError(w, http.StatusUnauthorized, "Invalid JWT token (invalid bearer token structure)", nil)
+		return
+	}
+
+	// Update the user in the database
+	new_email := reqData.Email
+	new_hashed_password, err := auth.HashPassword(reqData.Password)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to hash password", err)
+		return
+	}
+	userCreated_Sql, err := cfg.dbQueries.UpdateUser(r.Context(), database.UpdateUserParams{
+		ID:           userIDFromToken,
+		Email:        new_email,
+		PasswordHash: new_hashed_password,
+	})
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to create user", err)
+		return
+	}
+
+	respondWithJSON(w, http.StatusOK, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email})
+
 }
