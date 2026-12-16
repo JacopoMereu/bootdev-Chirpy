@@ -79,10 +79,16 @@ func validateChirp(body string) (string, error) {
 type apiConfig struct {
 	fileserverHits atomic.Int32
 	dbQueries *database.Queries
+	JWT_secret string
 }
 
 func main() {
+	const filepathRoot = "."
+	const port = "8080"
+
 	godotenv.Load()
+	
+	// DB
 	dbURL := os.Getenv("DB_URL")
 	fmt.Printf("Connecting to database at: %s\n", dbURL)
 	db, err := sql.Open("postgres", dbURL)
@@ -90,14 +96,21 @@ func main() {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
 	defer db.Close()
-	const filepathRoot = "."
-	const port = "8080"
+	
+	// JWT
+	tokenSecret := os.Getenv("JWT_SECRET")
+	if tokenSecret == "" {
+		log.Fatal("JWT_SECRET is not set")
+	}
 
+	// Server state
 	apiCfg := apiConfig{
 		fileserverHits: atomic.Int32{},
 		dbQueries: database.New(db),
+		JWT_secret: tokenSecret,
 	}
 
+	// Router
 	mux := http.NewServeMux()
 	mux.Handle("/app/", apiCfg.middlewareMetricsInc(http.StripPrefix("/app", http.FileServer(http.Dir(filepathRoot)))))
 	mux.HandleFunc("GET /api/healthz", handlerReadiness)
@@ -155,21 +168,17 @@ func (cfg *apiConfig) handlerReset(w http.ResponseWriter, r *http.Request) {
 func (cfg *apiConfig) handlerChirpsCreate(w http.ResponseWriter, r *http.Request) {
 	type ReqData struct {
 		Body string `json:"body"`
-		UserID uuid.UUID `json:"user_id"`
+		// UserID uuid.UUID `json:"user_id"`
 	}
-	// type OkResData struct {
-	// 	Body string `json:"body"`
-	// 	UserID uuid.UUID `json:"user_id"`
-	// }
 	type OkResData struct {
 		ID        uuid.UUID `json:"id"`
 		CreatedAt time.Time `json:"created_at"`
 		UpdatedAt time.Time `json:"updated_at"`
 		Body      string    `json:"body"`
 		UserID    uuid.UUID `json:"user_id"`
-}
+	}
 
-
+	// Read the request body
 	var reqData ReqData
 	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(&reqData); err != nil {
@@ -177,7 +186,23 @@ func (cfg *apiConfig) handlerChirpsCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// If auth: Validate JWT token
+	stringToken, err := auth.GetBearerToken(r.Header)
+	if err != nil || stringToken == "" {
+		respondWithError(w, http.StatusUnauthorized, "Missing or invalid JWT token", nil)
+		return
+	}
+	userIDFromToken, err := auth.ValidateJWT(stringToken, cfg.JWT_secret)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Invalid JWT token (error validating)", err)
+		return
+	}
+	if userIDFromToken == uuid.Nil {
+		respondWithError(w, http.StatusUnauthorized, "Invalid JWT token (invalid bearer token structure)", nil)
+		return
+	}
 
+	// Evaluate and clean the chirp message
 	validatedBody, err := validateChirp(reqData.Body)
 	if err != nil {
 		respondWithError(w, http.StatusBadRequest, err.Error(), nil)
@@ -187,7 +212,7 @@ func (cfg *apiConfig) handlerChirpsCreate(w http.ResponseWriter, r *http.Request
 	
 	chirp, err := cfg.dbQueries.CreateChirp(r.Context(), database.CreateChirpParams{
 		Body:   validatedBody,
-		UserID: reqData.UserID,
+		UserID: userIDFromToken,
 	})
     fmt.Println("Did I create the chirp? Created:", chirp)
 	if err != nil {
@@ -301,14 +326,17 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 	type ReqData struct {
 		Email string `json:"email"`
 		Password string `json:"password"`
+		ExpiresInSeconds *int `json:"expires_in_seconds"`
 	}
 	type OkResData struct {
 		ID        uuid.UUID `json:"id"`
 		CreatedAt time.Time `json:"created_at"`
 		UpdatedAt time.Time `json:"updated_at"`
 		Email     string    `json:"email"`
+		Token     string    `json:"token"`
 	}
 
+	// Read the request body
 	var reqData ReqData
 	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(&reqData); err != nil {
@@ -316,6 +344,19 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Check mandatory fields
+	if reqData.Email == "" || reqData.Password == "" {
+		respondWithError(w, http.StatusBadRequest, "Email and password are required", nil)
+		return
+	}
+
+	// Optional fields
+	timeDuration := time.Hour // default to 1 hour
+	if reqData.ExpiresInSeconds != nil && *reqData.ExpiresInSeconds > 60*60 {
+		timeDuration = time.Duration(*reqData.ExpiresInSeconds) * time.Second
+	}
+
+	// Check if the user exists in db. Return the result
 	userCreated_Sql, err := cfg.dbQueries.GetUsersByEmail(r.Context(), reqData.Email)
 	if err != nil {
 		respondWithError(w, http.StatusUnauthorized, "Failed to create user", err)
@@ -326,7 +367,15 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respondWithJSON(w, http.StatusOK, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email})
+	// Generate JWT token
+	token, err := auth.MakeJWT(userCreated_Sql.ID, cfg.JWT_secret, timeDuration)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to generate JWT token", err)
+		return
+	}
+
+	// Return the user data and token in the response
+	respondWithJSON(w, http.StatusOK, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email, Token: token})
 }
 
 
