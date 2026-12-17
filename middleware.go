@@ -7,6 +7,13 @@ import (
 	"github.com/google/uuid"
 )
 
+func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cfg.fileserverHits.Add(1)
+		next.ServeHTTP(w, r)
+	})
+}
+
 type authedHandler func(
 	w http.ResponseWriter,
 	r *http.Request,

@@ -177,7 +177,15 @@ func TestChirpyAPI(t *testing.T) {
 	}
 	assertChirps := func(got []chirpResponse, want ...chirpResponse) {
 		t.Helper()
-		check(len(got) == len(want), "unexpected number of chirps")
+		// check(len(got) == len(want), "unexpected number of chirps")
+		if len(got) != len(want) {
+			t.Fatalf(
+				"Unexpected number of chirps: expected %d, got %d\n"+
+					"Expected: %+v\n"+
+					"Received: %+v",
+				len(want), len(got), want, got,
+			)
+		}
 		for i, chirp := range got {
 			check(chirp.ID == want[i].ID && chirp.Body == want[i].Body && chirp.UserID == want[i].UserID &&
 				chirp.CreatedAt.Equal(want[i].CreatedAt) && chirp.UpdatedAt.Equal(want[i].UpdatedAt), "incorrect chirp or chirp order")
