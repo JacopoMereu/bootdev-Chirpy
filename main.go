@@ -177,8 +177,6 @@ func (cfg *apiConfig) handlerReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg.fileserverHits.Store(0)
-	// w.WriteHeader(http.StatusOK)
-	// w.Write([]byte("Hits reset to 0"))
 	cfg.dbQueries.DeleteAllUsers(r.Context())
 	respondWithPlainText(w, http.StatusOK, "Hits reset to 0")
 
@@ -189,13 +187,6 @@ func (cfg *apiConfig) handlerChirpsCreate(w http.ResponseWriter, r *http.Request
 		Body string `json:"body"`
 		// UserID uuid.UUID `json:"user_id"`
 	}
-	type OkResData struct {
-		ID        uuid.UUID `json:"id"`
-		CreatedAt time.Time `json:"created_at"`
-		UpdatedAt time.Time `json:"updated_at"`
-		Body      string    `json:"body"`
-		UserID    uuid.UUID `json:"user_id"`
-	}
 
 	// Read the request body
 	var reqData ReqData
@@ -204,22 +195,6 @@ func (cfg *apiConfig) handlerChirpsCreate(w http.ResponseWriter, r *http.Request
 		respondWithError(w, http.StatusBadRequest, "Invalid request payload", err)
 		return
 	}
-
-	// // If auth: Validate JWT token
-	// stringToken, err := auth.GetBearerToken(r.Header)
-	// if err != nil || stringToken == "" {
-	// 	respondWithError(w, http.StatusUnauthorized, "Missing or invalid JWT token", nil)
-	// 	return
-	// }
-	// userIDFromToken, err := auth.ValidateJWT(stringToken, cfg.JWT_secret)
-	// if err != nil {
-	// 	respondWithError(w, http.StatusUnauthorized, "Invalid JWT token (error validating)", err)
-	// 	return
-	// }
-	// if userIDFromToken == uuid.Nil {
-	// 	respondWithError(w, http.StatusUnauthorized, "Invalid JWT token (invalid bearer token structure)", nil)
-	// 	return
-	// }
 
 	// Evaluate and clean the chirp message
 	validatedBody, err := validateChirp(reqData.Body)
@@ -237,26 +212,13 @@ func (cfg *apiConfig) handlerChirpsCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	respondWithJSON(w, http.StatusCreated, OkResData{
-		ID:        chirp.ID,
-		CreatedAt: chirp.CreatedAt,
-		UpdatedAt: chirp.UpdatedAt,
-		Body:      chirp.Body,
-		UserID:    chirp.UserID,
-	})
+	respondWithJSON(w, http.StatusCreated, toChirpResponse(chirp))
 }
 
 func (cfg *apiConfig) handlerChirpsRead(w http.ResponseWriter, r *http.Request) {
 	type ReqData struct {
 		// Body string `json:"body"`
 		// UserID uuid.UUID `json:"user_id"`
-	}
-	type OkResData struct {
-		ID        uuid.UUID `json:"id"`
-		CreatedAt time.Time `json:"created_at"`
-		UpdatedAt time.Time `json:"updated_at"`
-		Body      string    `json:"body"`
-		UserID    uuid.UUID `json:"user_id"`
 	}
 
 	// If optional parameter author_id is provided, filter chirps by that user ID
@@ -281,10 +243,10 @@ func (cfg *apiConfig) handlerChirpsRead(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	response := make([]OkResData, 0, len(chirps))
+	response := make([]ChirpResponse, 0, len(chirps))
 
 	for _, chirp := range chirps {
-		response = append(response, OkResData(chirp))
+		response = append(response, toChirpResponse(chirp))
 	}
 
 	if r.URL.Query().Get("sort") == "desc" { // chirps are already sorted ASC
@@ -295,65 +257,22 @@ func (cfg *apiConfig) handlerChirpsRead(w http.ResponseWriter, r *http.Request) 
 }
 
 func (cfg *apiConfig) handlerChirpsReadByID(w http.ResponseWriter, r *http.Request) {
-	type ReqData struct {
-		// Body string `json:"body"`
-		// UserID uuid.UUID `json:"user_id"`
-	}
-	type OkResData struct {
-		ID        uuid.UUID `json:"id"`
-		CreatedAt time.Time `json:"created_at"`
-		UpdatedAt time.Time `json:"updated_at"`
-		Body      string    `json:"body"`
-		UserID    uuid.UUID `json:"user_id"`
-	}
+	// type ReqData struct {} // No request body expected for this endpoint
 
-	// var reqData ReqData
-	// decoder := json.NewDecoder(r.Body)
-	// if err := decoder.Decode(&reqData); err != nil {
-	// 	respondWithError(w, http.StatusBadRequest, "Invalid request payload", err)
-	// 	return
-	// }
-
-	// validatedBody, err := validateChirp(reqData.Body)
-	// if err != nil {
-	// 	respondWithError(w, http.StatusBadRequest, err.Error(), nil)
-	// 	return
-	// }
 
 	id := r.PathValue("chirpID")
 
-	chirp, err := cfg.dbQueries.GetChirpsByID(r.Context(), uuid.MustParse(id)) //database.Chirp, error
+	chirpFromDB, err := cfg.dbQueries.GetChirpsByID(r.Context(), uuid.MustParse(id)) //database.Chirp, error
 	if err != nil {
 		respondWithError(w, http.StatusNotFound, "Failed to read chirp (single)", err)
 		return
 	}
-	// response := make([]OkResData, 0, len(chirps))
 
-	// for _, chirp := range chirps {
-	// response = append(response, OkResData(chirp))
-	// }
-
-	respondWithJSON(w, http.StatusOK, OkResData(chirp))
+	respondWithJSON(w, http.StatusOK, toChirpResponse(chirpFromDB))
 
 }
 
 func (cfg *apiConfig) handlerChirpsDeleteByID(w http.ResponseWriter, r *http.Request, userID uuid.UUID) {
-	// // Check if Access (JWS) Token, else error
-	// stringToken, err := auth.GetBearerToken(r.Header)
-	// if err != nil || stringToken == "" {
-	// 	respondWithError(w, http.StatusUnauthorized, "Missing or invalid JWT token", nil)
-	// 	return
-	// }
-	// userIDFromToken, err := auth.ValidateJWT(stringToken, cfg.JWT_secret)
-	// if err != nil {
-	// 	respondWithError(w, http.StatusUnauthorized, "Invalid JWT token (error validating)", err)
-	// 	return
-	// }
-	// if userIDFromToken == uuid.Nil {
-	// 	respondWithError(w, http.StatusUnauthorized, "Invalid JWT token (invalid bearer token structure)", nil)
-	// 	return
-	// }
-
 	chirpID := r.PathValue("chirpID")
 	if chirpID == "" {
 		respondWithError(w, http.StatusBadRequest, "Missing chirp ID in request path", nil)
@@ -386,7 +305,6 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 	type ReqData struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
-		// ExpiresInSeconds *int `json:"expires_in_seconds"`
 	}
 	type OkResData struct {
 		ID           uuid.UUID `json:"id"`
@@ -412,12 +330,6 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Optional fields
-	timeDuration := time.Hour // default to 1 hour
-	// if reqData.ExpiresInSeconds != nil && *reqData.ExpiresInSeconds > 60*60 {
-	// 	timeDuration = time.Duration(*reqData.ExpiresInSeconds) * time.Second
-	// }
-
 	// Check if the user exists in db. Return the result
 	userCreated_Sql, err := cfg.dbQueries.GetUsersByEmail(r.Context(), reqData.Email)
 	if err != nil {
@@ -430,7 +342,7 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Generate JWT token (access token) for the user
-	token, err := auth.MakeJWT(userCreated_Sql.ID, cfg.JWT_secret, timeDuration)
+	token, err := auth.MakeJWT(userCreated_Sql.ID, cfg.JWT_secret, time.Hour)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Failed to generate JWT token", err)
 		return
@@ -450,7 +362,7 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Return the user data and token in the response
-	respondWithJSON(w, http.StatusOK, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email, IsChirpyRed: userCreated_Sql.IsChirpyRed.Bool, Token: token, RefreshToken: refreshTokenString})
+	respondWithJSON(w, http.StatusOK, toLoginResponse(userCreated_Sql, token, refreshTokenString))
 }
 
 func (cfg *apiConfig) handlerRefresh(w http.ResponseWriter, r *http.Request) {
@@ -506,24 +418,6 @@ func (cfg *apiConfig) handlerRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// // Check if the refresh token has been revoked
-	// if refreshTokenFromDB.RevokedAt.Valid {
-	// 	respondWithError(w, http.StatusUnauthorized, "Refresh token has been revoked", nil)
-	// 	return
-	// }
-
-	// // Check if the refresh token has expired
-	// if time.Now().After(refreshTokenFromDB.ExpiresAt) {
-	// 	respondWithError(w, http.StatusUnauthorized, "Refresh token has expired", nil)
-	// 	return
-	// }
-
-	// // Generate a new JWT token (access token) for the user
-	// newToken, err := auth.MakeJWT(refreshTokenFromDB.UserID, cfg.JWT_secret, time.Hour)
-	// if err != nil {
-	// 	respondWithError(w, http.StatusInternalServerError, "Failed to generate new JWT token", err)
-	// 	return
-	// }
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -531,13 +425,6 @@ func (cfg *apiConfig) handlerUsersCreate(w http.ResponseWriter, r *http.Request)
 	type ReqData struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
-	}
-	type OkResData struct {
-		ID          uuid.UUID `json:"id"`
-		CreatedAt   time.Time `json:"created_at"`
-		UpdatedAt   time.Time `json:"updated_at"`
-		Email       string    `json:"email"`
-		IsChirpyRed bool      `json:"is_chirpy_red"`
 	}
 
 	var reqData ReqData
@@ -562,20 +449,13 @@ func (cfg *apiConfig) handlerUsersCreate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	respondWithJSON(w, http.StatusCreated, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email, IsChirpyRed: userCreated_Sql.IsChirpyRed.Bool})
+	respondWithJSON(w, http.StatusCreated, toUserResponse(userCreated_Sql))
 }
 
 func (cfg *apiConfig) handlerUsersUpdate(w http.ResponseWriter, r *http.Request, userID uuid.UUID) {
 	type ReqData struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
-	}
-	type OkResData struct {
-		ID          uuid.UUID `json:"id"`
-		CreatedAt   time.Time `json:"created_at"`
-		UpdatedAt   time.Time `json:"updated_at"`
-		Email       string    `json:"email"`
-		IsChirpyRed bool      `json:"is_chirpy_red"`
 	}
 
 	// Read and parse request body
@@ -586,22 +466,7 @@ func (cfg *apiConfig) handlerUsersUpdate(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// // Check if Access (JWS) Token, else error
-	// stringToken, err := auth.GetBearerToken(r.Header)
-	// if err != nil || stringToken == "" {
-	// 	respondWithError(w, http.StatusUnauthorized, "Missing or invalid JWT token", nil)
-	// 	return
-	// }
-	// userIDFromToken, err := auth.ValidateJWT(stringToken, cfg.JWT_secret)
-	// if err != nil {
-	// 	respondWithError(w, http.StatusUnauthorized, "Invalid JWT token (error validating)", err)
-	// 	return
-	// }
-	// if userIDFromToken == uuid.Nil {
-	// 	respondWithError(w, http.StatusUnauthorized, "Invalid JWT token (invalid bearer token structure)", nil)
-	// 	return
-	// }
-
+	
 	// Update the user in the database
 	new_email := reqData.Email
 	new_hashed_password, err := auth.HashPassword(reqData.Password)
@@ -619,7 +484,7 @@ func (cfg *apiConfig) handlerUsersUpdate(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	respondWithJSON(w, http.StatusOK, OkResData{ID: userCreated_Sql.ID, CreatedAt: userCreated_Sql.CreatedAt, UpdatedAt: userCreated_Sql.UpdatedAt, Email: userCreated_Sql.Email, IsChirpyRed: userCreated_Sql.IsChirpyRed.Bool})
+	respondWithJSON(w, http.StatusOK, toUserResponse(userCreated_Sql))
 
 }
 
