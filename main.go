@@ -85,14 +85,14 @@ type apiConfig struct {
 }
 
 func main() {
-	const filepathRoot = "."
+	const filepathRoot = "./static"
 	const port = "8080"
 
 	godotenv.Load()
 
 	// DB
 	dbURL := os.Getenv("DB_URL")
-	fmt.Printf("Connecting to database at: %s\n", dbURL)
+	log.Printf("Connecting to POSTGRESQL database...")
 	db, err := sql.Open("postgres", dbURL)
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
