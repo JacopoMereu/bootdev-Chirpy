@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"time"
 	"github.com/JacopoMereu/bootdev-Chirpy/internal/auth"
+	"slices"
 )
 
 func respondWithPlainText(w http.ResponseWriter, code int, msg string) {
@@ -258,34 +259,37 @@ func (cfg *apiConfig) handlerChirpsRead(w http.ResponseWriter, r *http.Request) 
 	}
 
 
-	// var reqData ReqData
-	// decoder := json.NewDecoder(r.Body)
-	// if err := decoder.Decode(&reqData); err != nil {
-	// 	respondWithError(w, http.StatusBadRequest, "Invalid request payload", err)
-	// 	return
-	// }
-
-
-
-	// validatedBody, err := validateChirp(reqData.Body)
-	// if err != nil {
-	// 	respondWithError(w, http.StatusBadRequest, err.Error(), nil)
-	// 	return
-	// }
-
-	
-	chirps, err := cfg.dbQueries.GetChirps(r.Context()) //database.Chirp, error
-	if err != nil {
-		// 404
-		respondWithError(w, http.StatusNotFound, "Failed to get (all) chirps", err)
-		return
+	// If optional parameter author_id is provided, filter chirps by that user ID
+	authorID := r.URL.Query().Get("author_id")
+	var chirps []database.Chirp
+	if err := error(nil); authorID != "" {
+		// Validate the author ID
+		if _, err = uuid.Parse(authorID); err != nil {
+			respondWithError(w, http.StatusBadRequest, "Invalid author ID", nil)
+			return
+		}
+		chirps, err = cfg.dbQueries.GetChirpsByUserID(r.Context(), uuid.MustParse(authorID))
+		if err != nil {
+			respondWithError(w, http.StatusNotFound, "Failed to get chirps by author ID", err)
+			return
+		}
+	} else {
+		chirps, err = cfg.dbQueries.GetChirps(r.Context()) //database.Chirp, error
+		if err != nil {
+			respondWithError(w, http.StatusNotFound, "Failed to get (all) chirps", err)
+			return
+		}
 	}
+
 	response := make([]OkResData, 0, len(chirps))
 
 	for _, chirp := range chirps {
 		response = append(response, OkResData(chirp))
 	}
 	
+	if r.URL.Query().Get("sort") == "desc" { // chirps are already sorted ASC
+		slices.Reverse(response)
+	}
 	respondWithJSON(w, http.StatusOK, response)
 
 }
